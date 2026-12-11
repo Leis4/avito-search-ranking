@@ -1,0 +1,16 @@
+pandas
+numpy
+scipy
+pyarrow
+scikit-learn==1.5.2
+catboost
+lightgbm
+xgboost
+ydata-profiling
+sweetviz
+matplotlib
+seaborn
+plotly
+optuna
+joblib
+tqdm
