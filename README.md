@@ -15,9 +15,15 @@ Optuna, эксперимент 12 -- 0.29641862
 Python 3.11. Датасеты поместить в `data/`.
 
 uv venv --python 3.11 .venv
+
 uv pip install --python .venv\Scripts\python.exe -r requirements.txt
+
 .\.venv\Scripts\Activate.ps1
+
 python notebooks/EDA_tune.py
+
 python notebooks/Ranker.py --device gpu
+
 python notebooks/Ranker_tune.py --device gpu --trials 15
+
 python notebooks/Submission.py
