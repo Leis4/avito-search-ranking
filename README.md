@@ -1,61 +1,32 @@
-Стек технологий
-- Python
-- Pandas, NumPy
-- Scikit-learn
-- OpenFE - автоматическая генерация признаков
-- CatBoostRanker - обучение модели ранжирования
-- Optuna - оптимизация гиперпараметров
+# Avito Search Ranking
 
-Pipeline
-1. EDA - исследование и анализ данных.
-2. Feature Engineering - генерация дополнительных признаков с помощью OpenFE.
-3. Ranking - обучение CatBoostRanker с функцией потерь YetiRank.
-4. Optimization - подбор гиперпараметров с помощью Optuna.
-5. Submission - формирование прогнозов для тестовой выборки.
+CatBoostRanker, TF-IDF, OpenFE, Optuna. Метрика — NDCG@10.
 
-Результаты
-Локальная метрика NDCG@10:
+## Локальная валидация
 
-| Модель | NDCG@10 |
+Результаты запуска до рефакторинга (лог от 23.12.2026):
+
+| Набор | NDCG@10 |
 |---|---:|
-| CatBoostRegressor | 0.261644 |
-| CatBoostRanker + OpenFE | 0.278779 |
-| CatBoostRanker + OpenFE + Optuna | 0.280102 |
+| Исходные признаки | 0.28019240 |
+| TF-IDF и дополнительные признаки | 0.29386506 |
+| TF-IDF и OpenFE | 0.29350527 |
+| Optuna, эксперимент 12 | 0.29641862 |
 
-Структура проекта
-```text
-avito-search-ranking/
-├── data/
-│   └── pack_submission.py
-├── notebooks/
-│   ├── EDA.py
-│   ├── EDA_tune.py
-│   ├── Baseline.py
-│   ├── Ranker.py
-│   ├── Ranker_tune.py
-│   └── Submission.py
-├── models/
-├── reports/
-├── requirements.txt
-├── .gitignore
-└── README.md
+Это не метрика скрытой тестовой выборки.
+
+## Запуск
+
+Python 3.11. Датасеты поместить в `data/`.
+
+```powershell
+uv venv --python 3.11 .venv
+uv pip install --python .venv\Scripts\python.exe -r requirements.txt
+.\.venv\Scripts\Activate.ps1
+python notebooks/EDA_tune.py
+python notebooks/Ranker.py --device gpu
+python notebooks/Ranker_tune.py --device gpu --trials 15
+python notebooks/Submission.py
 ```
 
-Запуск-
-Установить зависимости:
-
-```bash
-pip install -r requirements.txt
-```
-Разместить исходные `train.csv` и `test.csv.gz` в папке `data/`.
-
-Далее выполнить:
-1. `EDA_tune.py` - генерация признаков и сохранение Parquet.
-2. `Ranker_tune.py` - оптимизация CatBoostRanker.
-3. `Submission.py` - формирование прогнозов.
-4. `pack_submission.py` - упаковка решения для отправки.
-
-Датасеты и обученные модели не включены в репозиторий.
-
-Метрика
-Основная метрика соревнования - NDCG@10.
+Если модель уже обучена, сохранить существующие `data/` и `models/`, заменить только исходники и выполнить `Submission.py`. Повторное обучение не требуется. Подробности — [START.md](START.md).

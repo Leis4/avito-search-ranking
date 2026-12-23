@@ -2,18 +2,21 @@
 .idea/
 __pycache__/
 .pytest_cache/
+.ruff_cache/
 
 data/*
-models/*
-reports/*
+!data/pack_submission.py
+!data/sample_submission.csv
 
+models/
+reports/
 catboost_info/
+
 *.cbm
 *.parquet
 *.gz
 *.zip
 *.log
+*.feather
 
 .env
-*.feather
-!data/pack_submission.py

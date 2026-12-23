@@ -1,91 +1,121 @@
-import optuna
+import argparse
+import json
+import numpy as np
 import pandas as pd
 from catboost import CatBoostRanker, Pool
-import numpy as np
+from catboost.utils import get_gpu_device_count
+from EDA import DATA, MODELS, ID_COLS, CAT_COLS, EXTRA_COLS
 
 
-train = pd.read_parquet("../data/train_fe.parquet")
-val = pd.read_parquet("../data/val_fe.parquet")
-test = pd.read_parquet("../data/test_fe.parquet")
-
-train = train.sort_values("search_id")
-val = val.sort_values("search_id")
-
-id_cols = ["search_id", "item_id"]
-
-X_train = train.drop(columns=id_cols + ["target"])
-y_train = train["target"]
-X_val = val.drop(columns=id_cols + ["target"])
-y_val = val["target"]
-X_test = test.drop(columns=id_cols)
-
-cat_cols = X_train.select_dtypes(
-    include=["object", "category", "string"]
-).columns.tolist()
+def calculate_dcg(df):
+    df = df.copy()
+    df['position'] = df.groupby('search_id', sort=False).cumcount() + 1
+    df = df[df['position'] <= 10].copy()
+    df['gain'] = df['target'] / np.log2(df['position'] + 1)
+    return df.groupby('search_id')['gain'].sum()
 
 
-train_pool = Pool(
-    X_train,
-    y_train,
-    group_id=train["search_id"],
-    cat_features=cat_cols
-)
+def calculate_ndcg(val, predictions):
+    df = val[ID_COLS + ['target']].copy()
+    df['item_id'] = df['item_id'].astype(str)
+    df['score'] = predictions
+    actual = df.sort_values(['search_id', 'score', 'item_id'], ascending=[True, False, True])
+    ideal = df.sort_values(['search_id', 'target'], ascending=[True, False])
+    dcg = calculate_dcg(actual)
+    idcg = calculate_dcg(ideal)
+    valid = idcg > 0
+    if not valid.any():
+        raise ValueError('Нет выдач с положительным target')
+    return float((dcg[valid] / idcg[valid]).mean())
 
-val_pool = Pool(
-    X_val,
-    y_val,
-    group_id=val["search_id"],
-    cat_features=cat_cols
-)
 
-model = CatBoostRanker(
-    iterations=1000,
-    loss_function="YetiRank",
-    eval_metric="NDCG:top=10",
-    early_stopping_rounds=50,
-    random_seed=42,
-    task_type="GPU",
-    verbose=100
-)
+def get_device(device):
+    if device == 'cpu':
+        return 'CPU'
+    try:
+        count = get_gpu_device_count()
+    except Exception:
+        count = 0
+    if count > 0:
+        return 'GPU'
+    if device == 'gpu':
+        raise RuntimeError('GPU не найден. Запусти с --device cpu')
+    return 'CPU'
 
-model.fit(train_pool, eval_set=val_pool)
-predictions = model.predict(val_pool)
-model.save_model("../models/ranker_baseline.cbm")
 
-import numpy as np
-from sklearn.metrics import ndcg_score
+def load_train_val():
+    train = pd.read_parquet(DATA / 'train_fe.parquet')
+    val = pd.read_parquet(DATA / 'val_fe.parquet')
+    train = train.sort_values('search_id').reset_index(drop=True)
+    val = val.sort_values('search_id').reset_index(drop=True)
+    return train, val
 
-val["score"] = predictions
 
-scores = []
+def make_pool(df, columns):
+    cats = []
+    for col in CAT_COLS:
+        if col in columns:
+            cats.append(col)
+    return Pool(df[columns], label=df['target'], group_id=df['search_id'], cat_features=cats)
 
-for search_id, group in val.groupby("search_id"):
-    if group["target"].sum() == 0:
-        continue
 
-    group = group.sort_values(
-        ["score", "item_id"],
-        ascending=[False, True]
-    )
+def model_params(device):
+    params = {'iterations': 1000, 'depth': 6, 'learning_rate': 0.05,
+              'l2_leaf_reg': 5, 'loss_function': 'YetiRank',
+              'eval_metric': 'NDCG:top=10;type=Base', 'early_stopping_rounds': 60,
+              'random_seed': 42, 'task_type': device, 'verbose': False,
+              'bootstrap_type': 'Bayesian', 'bagging_temperature': 1,
+              'border_count': 64, 'thread_count': 6, 'allow_writing_files': False}
+    if device == 'GPU':
+        params['gpu_ram_part'] = 0.75
+        params['devices'] = '0'
+    return params
 
-    ranks = np.arange(len(group), 0, -1)
 
-    if len(group) == 1:
-        scores.append(1.0)
-    else:
-        scores.append(
-            ndcg_score([group["target"]], [ranks], k=10)
-        )
+def main(device='auto'):
+    device = get_device(device)
+    MODELS.mkdir(exist_ok=True)
+    train, val = load_train_val()
+    columns = []
+    for col in train.columns:
+        if col not in ID_COLS + ['target']:
+            columns.append(col)
+    base = []
+    text = []
+    for col in columns:
+        if not col.startswith('openfe_'):
+            text.append(col)
+            if col not in EXTRA_COLS:
+                base.append(col)
+    sets = {'base': base, 'text': text, 'openfe': columns}
+    best_score = -1
+    results = []
+    for name, selected in sets.items():
+        if name == 'openfe' and selected == text:
+            continue
+        if name == 'text' and selected == base:
+            continue
+        print(name, device, flush=True)
+        train_pool = make_pool(train, selected)
+        val_pool = make_pool(val, selected)
+        model = CatBoostRanker(**model_params(device))
+        model.fit(train_pool, eval_set=val_pool)
+        predictions = model.predict(val_pool)
+        score = calculate_ndcg(val, predictions)
+        results.append({'name': name, 'score': score})
+        print(f'{name} NDCG@10: {score:.8f}')
+        if score > best_score:
+            best_score = score
+            model.save_model(str(MODELS / 'ranker_baseline.cbm'))
+            with open(MODELS / 'selected_features.json', 'w', encoding='utf-8') as file:
+                json.dump(selected, file, indent=2)
+        del model, train_pool, val_pool
+    pd.DataFrame(results).to_csv(MODELS / 'feature_results.csv', index=False)
+    print(f'Best NDCG@10: {best_score:.8f}')
 
-print("NDCG@10:", np.mean(scores))
-# RES-S BASE
-# 0:	test: 0.7299776	best: 0.7299776 (0)	total: 258ms	remaining: 4m 17s
-# 100:	test: 0.7551437	best: 0.7551437 (100)	total: 24.4s	remaining: 3m 37s
-# 200:	test: 0.7567850	best: 0.7568373 (193)	total: 48.8s	remaining: 3m 14s
-# 300:	test: 0.7573098	best: 0.7573446 (299)	total: 1m 12s	remaining: 2m 49s
-# 400:	test: 0.7576544	best: 0.7577568 (368)	total: 1m 37s	remaining: 2m 26s
-# 500:	test: 0.7580087	best: 0.7580498 (491)	total: 2m 2s	remaining: 2m 2s
-# bestTest = 0.7582164347
-# bestIteration = 536
-# Shrink model to first 537 iterations.
-# NDCG@10: 0.27877894707862405
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--device', choices=['auto', 'gpu', 'cpu'], default='auto')
+    args = parser.parse_args()
+    main(args.device)
